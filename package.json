@@ -1,0 +1,20 @@
+{
+  "name": "vaulter-board",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./packages/runtime/src/index.ts",
+    "./runtime": "./packages/runtime/src/index.ts",
+    "./vue": "./packages/vue/src/index.ts",
+    "./host-manifest": "./contracts/host/v1/module.json"
+  },
+  "scripts": {
+    "test": "node --test",
+    "test:contract": "node tests/consumer/host-contract.mjs",
+    "typecheck": "node --test tests/graph.test.ts && node tests/consumer/host-contract.mjs"
+  },
+  "engines": {
+    "node": ">=22.6.0"
+  }
+}

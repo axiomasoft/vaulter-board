@@ -1,0 +1,175 @@
+{
+  "schema": "vaulter.host.module/v1",
+  "schemaVersion": "1.0.0",
+  "id": "vaulter/board",
+  "name": "vaulter-board",
+  "version": "0.1.0",
+  "contractMajor": 1,
+  "viewerKey": "vaulter/board",
+  "fallbackViewerKey": "vaulter/board-static",
+  "extensions": [
+    "vboard",
+    "vsdx"
+  ],
+  "mime": [
+    "application/vnd.vaulter.board+json",
+    "application/vnd.ms-visio.drawing"
+  ],
+  "signatureProbe": "vsdx-zip-document",
+  "modes": [
+    "view",
+    "edit"
+  ],
+  "requiredPorts": [
+    "session.describe",
+    "resources.open",
+    "bytes.read",
+    "bytes.close"
+  ],
+  "optionalPorts": [
+    "commands.execute",
+    "commands.status",
+    "drafts.checkpoint",
+    "rooms.open"
+  ],
+  "requires": [],
+  "commands": [
+    {
+      "id": "board.addNode",
+      "requires": [
+        "commands.execute",
+        "commands.status",
+        "drafts.checkpoint"
+      ],
+      "ability": "edit"
+    },
+    {
+      "id": "board.moveGroup",
+      "requires": [
+        "commands.execute",
+        "commands.status",
+        "drafts.checkpoint"
+      ],
+      "ability": "edit"
+    },
+    {
+      "id": "board.group",
+      "requires": [
+        "commands.execute",
+        "commands.status",
+        "drafts.checkpoint"
+      ],
+      "ability": "edit"
+    },
+    {
+      "id": "board.ungroup",
+      "requires": [
+        "commands.execute",
+        "commands.status",
+        "drafts.checkpoint"
+      ],
+      "ability": "edit"
+    },
+    {
+      "id": "board.connect",
+      "requires": [
+        "commands.execute",
+        "commands.status",
+        "drafts.checkpoint"
+      ],
+      "ability": "edit"
+    },
+    {
+      "id": "board.delete",
+      "requires": [
+        "commands.execute",
+        "commands.status",
+        "drafts.checkpoint"
+      ],
+      "ability": "edit"
+    },
+    {
+      "id": "board.lock",
+      "requires": [
+        "commands.execute",
+        "commands.status",
+        "drafts.checkpoint"
+      ],
+      "ability": "edit"
+    },
+    {
+      "id": "board.reorder",
+      "requires": [
+        "commands.execute",
+        "commands.status",
+        "drafts.checkpoint"
+      ],
+      "ability": "edit"
+    },
+    {
+      "id": "board.undo",
+      "requires": [
+        "commands.execute",
+        "commands.status",
+        "drafts.checkpoint"
+      ],
+      "ability": "edit"
+    },
+    {
+      "id": "board.importVsdx",
+      "requires": [
+        "resources.open",
+        "bytes.read",
+        "bytes.close",
+        "commands.execute"
+      ],
+      "ability": "create"
+    }
+  ],
+  "capabilities": {
+    "staticPreview": true,
+    "groupMoveAtomic": true,
+    "idempotentCommands": true,
+    "vsdxImportReadOnly": true,
+    "mutatesOriginalVsdx": false,
+    "disablingPreservesOriginal": true,
+    "activeContent": false,
+    "scripts": false,
+    "network": false,
+    "ipc": false
+  },
+  "limits": {
+    "maxNodes": 5000,
+    "maxEdges": 10000,
+    "maxGroups": 1000,
+    "maxGroupDepth": 32,
+    "maxBatchOps": 200,
+    "maxPages": 200,
+    "maxShapesPerPage": 5000,
+    "maxDepth": 32,
+    "maxZipParts": 5000,
+    "maxZipPartBytes": 67108864,
+    "maxZipTotalBytes": 536870912
+  },
+  "rollback": {
+    "mode": "static-copy",
+    "disableWriteCommands": true,
+    "preserveOriginal": true
+  },
+  "localeKeys": [
+    "board.title",
+    "board.page",
+    "board.group",
+    "board.locked",
+    "board.layer",
+    "board.importLoss",
+    "board.readOnly",
+    "board.versionConflict"
+  ],
+  "publicExports": [
+    "VaulterBoard",
+    "BOARD_VIEWER_KEY",
+    "BOARD_STATIC_VIEWER_KEY",
+    "BOARD_MIME_TYPES"
+  ]
+}

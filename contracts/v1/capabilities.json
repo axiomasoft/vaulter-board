@@ -1,0 +1,107 @@
+{
+  "schema": "vaulter.board.capabilities/v1",
+  "schemaVersion": "1.0.0",
+  "id": "vaulter/board",
+  "name": "vaulter-board",
+  "version": "1.0.0",
+  "contractMajor": 1,
+  "viewerKey": "vaulter/board",
+  "fallbackViewerKey": "vaulter/board-static",
+  "extensions": [
+    "vboard",
+    "vsdx"
+  ],
+  "mime": [
+    "application/vnd.vaulter.board+json",
+    "application/vnd.ms-visio.drawing"
+  ],
+  "signatureProbe": "vsdx-zip-document",
+  "modes": [
+    "view",
+    "edit"
+  ],
+  "requiredPorts": [
+    "session.describe",
+    "resources.open",
+    "bytes.read",
+    "bytes.close"
+  ],
+  "optionalPorts": [
+    "commands.execute",
+    "commands.status",
+    "drafts.checkpoint",
+    "rooms.open"
+  ],
+  "commands": [
+    { "id": "addNode", "ability": "edit", "requires": ["commands.execute", "commands.status", "drafts.checkpoint"] },
+    { "id": "updateNode", "ability": "edit", "requires": ["commands.execute", "commands.status", "drafts.checkpoint"] },
+    { "id": "resizeNode", "ability": "edit", "requires": ["commands.execute", "commands.status", "drafts.checkpoint"] },
+    { "id": "rotateNode", "ability": "edit", "requires": ["commands.execute", "commands.status", "drafts.checkpoint"] },
+    { "id": "move", "ability": "edit", "requires": ["commands.execute", "commands.status", "drafts.checkpoint"] },
+    { "id": "alignNodes", "ability": "edit", "requires": ["commands.execute", "commands.status", "drafts.checkpoint"] },
+    { "id": "distributeNodes", "ability": "edit", "requires": ["commands.execute", "commands.status", "drafts.checkpoint"] },
+    { "id": "connect", "ability": "edit", "requires": ["commands.execute", "commands.status", "drafts.checkpoint"] },
+    { "id": "updateEdge", "ability": "edit", "requires": ["commands.execute", "commands.status", "drafts.checkpoint"] },
+    { "id": "disconnect", "ability": "edit", "requires": ["commands.execute", "commands.status", "drafts.checkpoint"] },
+    { "id": "delete", "ability": "edit", "requires": ["commands.execute", "commands.status", "drafts.checkpoint"] },
+    { "id": "group", "ability": "edit", "requires": ["commands.execute", "commands.status", "drafts.checkpoint"] },
+    { "id": "ungroup", "ability": "edit", "requires": ["commands.execute", "commands.status", "drafts.checkpoint"] },
+    { "id": "lock", "ability": "edit", "requires": ["commands.execute", "commands.status", "drafts.checkpoint"] },
+    { "id": "unlock", "ability": "edit", "requires": ["commands.execute", "commands.status", "drafts.checkpoint"] },
+    { "id": "reorder", "ability": "edit", "requires": ["commands.execute", "commands.status", "drafts.checkpoint"] }
+  ],
+  "capabilities": {
+    "staticPreview": true,
+    "groupMoveAtomic": true,
+    "idempotentCommands": true,
+    "multiStepUndoRedo": true,
+    "vsdxImportReadOnly": true,
+    "vsdxExport": true,
+    "svgExport": true,
+    "mermaidExchange": true,
+    "mutatesOriginalVsdx": false,
+    "disablingPreservesOriginal": true,
+    "activeContent": false,
+    "scripts": false,
+    "network": false,
+    "ipc": false
+  },
+  "limits": {
+    "maxNodes": 5000,
+    "maxEdges": 10000,
+    "maxGroups": 1000,
+    "maxGroupDepth": 32,
+    "maxBatchOps": 200,
+    "maxPages": 200,
+    "maxShapesPerPage": 5000,
+    "maxTotalShapes": 20000,
+    "maxDepth": 32,
+    "maxXmlElements": 250000,
+    "maxZipParts": 5000,
+    "maxZipPartBytes": 67108864,
+    "maxZipTotalBytes": 536870912
+  },
+  "rollback": {
+    "mode": "static-copy",
+    "disableWriteCommands": true,
+    "preserveOriginal": true
+  },
+  "localeKeys": [
+    "board.title",
+    "board.page",
+    "board.group",
+    "board.locked",
+    "board.layer",
+    "board.importLoss",
+    "board.readOnly",
+    "board.versionConflict"
+  ],
+  "publicExports": [
+    "VaulterBoard",
+    "BOARD_VIEWER_KEY",
+    "BOARD_STATIC_VIEWER_KEY",
+    "BOARD_MIME_TYPES",
+    "createBoardClient",
+    "BoardApiError"
+  ]
+}

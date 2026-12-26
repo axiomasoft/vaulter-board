@@ -1,0 +1,38 @@
+{
+  "name": "@vaulter/board-vue",
+  "version": "1.0.0",
+  "private": false,
+  "description": "Vue 3 interactive whiteboard canvas, toolbar, and typed HTTP client for Vaulter Board.",
+  "license": "proprietary",
+  "type": "module",
+  "engines": {
+    "node": ">=26.13.1"
+  },
+  "vaulter": {
+    "api": "1"
+  },
+  "files": [
+    "dist"
+  ],
+  "main": "./dist/vaulter-board-vue.js",
+  "module": "./dist/vaulter-board-vue.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/vaulter-board-vue.js"
+    },
+    "./style.css": "./dist/vaulter-board-vue.css"
+  },
+  "scripts": {
+    "build": "vue-tsc --noEmit && vite build",
+    "typecheck": "vue-tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@vaulter/board-runtime": "1.0.0"
+  },
+  "peerDependencies": {
+    "vue": "^3.5.0"
+  }
+}

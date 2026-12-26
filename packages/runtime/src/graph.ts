@@ -1,30 +1,53 @@
-import { randomUUID } from 'node:crypto';
-
 export type BoardId = string & { readonly __brand: 'BoardId' };
 
-export type BoardNodeKind =
-  | 'rectangle'
-  | 'roundedRectangle'
-  | 'ellipse'
-  | 'diamond'
-  | 'terminator'
-  | 'parallelogram'
-  | 'document'
-  | 'cylinder'
-  | 'hexagon'
-  | 'triangle'
-  | 'cloud'
-  | 'swimlane'
-  | 'container'
-  | 'note'
-  | 'text'
-  | 'frame'
-  | 'comment'
-  | 'image'
-  | 'unknown';
+export const BOARD_NODE_KINDS = [
+  'rectangle',
+  'roundedRectangle',
+  'ellipse',
+  'diamond',
+  'terminator',
+  'parallelogram',
+  'document',
+  'cylinder',
+  'hexagon',
+  'triangle',
+  'cloud',
+  'swimlane',
+  'container',
+  'note',
+  'text',
+  'frame',
+  'comment',
+  'image',
+  'unknown',
+] as const;
 
-export type BoardEdgeRouting = 'straight' | 'elbow' | 'curved';
-export type BoardLayerOrder = 'front' | 'forward' | 'backward' | 'back';
+export type BoardNodeKind = (typeof BOARD_NODE_KINDS)[number];
+
+export const BOARD_EDGE_ROUTINGS = ['straight', 'elbow', 'curved'] as const;
+export type BoardEdgeRouting = (typeof BOARD_EDGE_ROUTINGS)[number];
+
+export const BOARD_LAYER_ORDERS = ['front', 'forward', 'backward', 'back'] as const;
+export type BoardLayerOrder = (typeof BOARD_LAYER_ORDERS)[number];
+
+export const BOARD_ARROWHEADS = ['none', 'arrow', 'triangle', 'diamond', 'circle'] as const;
+export type BoardArrowhead = (typeof BOARD_ARROWHEADS)[number];
+
+export const BOARD_ALIGNMENTS = ['left', 'center', 'right', 'top', 'middle', 'bottom'] as const;
+export type BoardAlignment = (typeof BOARD_ALIGNMENTS)[number];
+
+export const BOARD_DISTRIBUTIONS = ['horizontal', 'vertical'] as const;
+export type BoardDistributionAxis = (typeof BOARD_DISTRIBUTIONS)[number];
+
+const NODE_KIND_SET: ReadonlySet<string> = new Set(BOARD_NODE_KINDS);
+const EDGE_ROUTING_SET: ReadonlySet<string> = new Set(BOARD_EDGE_ROUTINGS);
+const LAYER_ORDER_SET: ReadonlySet<string> = new Set(BOARD_LAYER_ORDERS);
+const ARROWHEAD_SET: ReadonlySet<string> = new Set(BOARD_ARROWHEADS);
+const ALIGNMENT_SET: ReadonlySet<string> = new Set(BOARD_ALIGNMENTS);
+const DISTRIBUTION_SET: ReadonlySet<string> = new Set(BOARD_DISTRIBUTIONS);
+
+const SAFE_COLOR_RE = /^(?:#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|transparent|none)$/;
+const FORBIDDEN_META_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
 
 export interface Point {
   readonly x: number;
@@ -39,6 +62,24 @@ export interface NodeGeometry {
   readonly rotation: number;
 }
 
+export interface BoardNodeStyle {
+  readonly fill?: string;
+  readonly stroke?: string;
+  readonly strokeWidth?: number;
+  readonly textColor?: string;
+  readonly fontSize?: number;
+  readonly opacity?: number;
+  readonly dash?: 'solid' | 'dashed' | 'dotted';
+}
+
+export interface BoardEdgeStyle {
+  readonly stroke?: string;
+  readonly strokeWidth?: number;
+  readonly dash?: 'solid' | 'dashed' | 'dotted';
+}
+
+export type BoardMetaValue = string | number | boolean | null;
+
 export interface BoardNode {
   readonly id: BoardId;
   readonly kind: BoardNodeKind;
@@ -47,7 +88,8 @@ export interface BoardNode {
   readonly locked: boolean;
   readonly layerIndex: number;
   readonly groupId: BoardId | null;
-  readonly meta?: Readonly<Record<string, string | number | boolean | null>>;
+  readonly style?: BoardNodeStyle;
+  readonly meta?: Readonly<Record<string, BoardMetaValue>>;
 }
 
 export interface BoardEdge {
@@ -56,6 +98,9 @@ export interface BoardEdge {
   readonly to: BoardId;
   readonly routing: BoardEdgeRouting;
   readonly label?: string;
+  readonly startHead?: BoardArrowhead;
+  readonly endHead?: BoardArrowhead;
+  readonly style?: BoardEdgeStyle;
   readonly locked: boolean;
   readonly layerIndex: number;
   readonly points: readonly Point[];
@@ -71,7 +116,7 @@ export interface BoardGroup {
 }
 
 export interface BoardSourceRef {
-  readonly kind: 'native' | 'vsdx-import';
+  readonly kind: 'native' | 'vsdx-import' | 'mermaid-import';
   readonly originalByteLength?: number;
   readonly originalSha256?: string;
   readonly pageCount?: number;
@@ -93,19 +138,34 @@ export interface GraphLimits {
   readonly maxEdges: number;
   readonly maxGroups: number;
   readonly maxGroupDepth: number;
+  readonly maxTextLength?: number;
+  readonly maxLabelLength?: number;
+  readonly maxAppliedCommandIds?: number;
+  readonly maxBatchIdLength?: number;
+  readonly maxMetaKeys?: number;
+  readonly maxMetaStringLength?: number;
 }
 
-export const DEFAULT_GRAPH_LIMITS: GraphLimits = {
+export const DEFAULT_GRAPH_LIMITS: Required<GraphLimits> = {
   maxNodes: 5000,
   maxEdges: 10000,
   maxGroups: 1000,
   maxGroupDepth: 32,
+  maxTextLength: 20000,
+  maxLabelLength: 2000,
+  maxAppliedCommandIds: 1000,
+  maxBatchIdLength: 256,
+  maxMetaKeys: 64,
+  maxMetaStringLength: 4096,
 };
 
 export type GraphErrorCode =
   | 'INVALID_ID'
   | 'DUPLICATE_ID'
   | 'INVALID_GEOMETRY'
+  | 'INVALID_ENUM'
+  | 'INVALID_STYLE'
+  | 'INVALID_META'
   | 'MISSING_REFERENCE'
   | 'DANGLING_EDGE'
   | 'SELF_LOOP'
@@ -114,6 +174,7 @@ export type GraphErrorCode =
   | 'GROUP_DEPTH_LIMIT'
   | 'DUPLICATE_GROUP_MEMBER'
   | 'CONFLICTING_GROUP_PARENT'
+  | 'INCONSISTENT_GROUP_MEMBERSHIP'
   | 'LIMIT_EXCEEDED';
 
 export class BoardGraphError extends Error {
@@ -138,6 +199,34 @@ export function isValidOpaqueId(value: string): value is BoardId {
   return typeof value === 'string' && VALID_ID_RE.test(value);
 }
 
+export function isValidNodeKind(value: unknown): value is BoardNodeKind {
+  return typeof value === 'string' && NODE_KIND_SET.has(value);
+}
+
+export function isValidEdgeRouting(value: unknown): value is BoardEdgeRouting {
+  return typeof value === 'string' && EDGE_ROUTING_SET.has(value);
+}
+
+export function isValidLayerOrder(value: unknown): value is BoardLayerOrder {
+  return typeof value === 'string' && LAYER_ORDER_SET.has(value);
+}
+
+export function isValidArrowhead(value: unknown): value is BoardArrowhead {
+  return typeof value === 'string' && ARROWHEAD_SET.has(value);
+}
+
+export function isValidAlignment(value: unknown): value is BoardAlignment {
+  return typeof value === 'string' && ALIGNMENT_SET.has(value);
+}
+
+export function isValidDistributionAxis(value: unknown): value is BoardDistributionAxis {
+  return typeof value === 'string' && DISTRIBUTION_SET.has(value);
+}
+
+export function isSafeColor(value: string): boolean {
+  return SAFE_COLOR_RE.test(value);
+}
+
 export function assertOpaqueId(value: string, label = 'id'): BoardId {
   if (!isValidOpaqueId(value)) {
     throw new BoardGraphError(
@@ -149,9 +238,72 @@ export function assertOpaqueId(value: string, label = 'id'): BoardId {
   return value;
 }
 
+function browserSafeRandomUuid(): string {
+  const cryptoApi = globalThis.crypto;
+  if (cryptoApi && typeof cryptoApi.randomUUID === 'function') {
+    return cryptoApi.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (cryptoApi && typeof cryptoApi.getRandomValues === 'function') {
+    cryptoApi.getRandomValues(bytes);
+  } else {
+    throw new Error('Web Crypto CSPRNG is unavailable in this environment');
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 export function createOpaqueId(prefix = 'obj'): BoardId {
   const safePrefix = prefix.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 16) || 'obj';
-  return assertOpaqueId(`${safePrefix}_${randomUUID()}`, 'generatedId');
+  return assertOpaqueId(`${safePrefix}_${browserSafeRandomUuid()}`, 'generatedId');
+}
+
+export function cloneMeta(
+  meta: Readonly<Record<string, BoardMetaValue>> | undefined,
+): Readonly<Record<string, BoardMetaValue>> | undefined {
+  if (!meta) return undefined;
+  const out = Object.create(null) as Record<string, BoardMetaValue>;
+  for (const key of Object.keys(meta)) {
+    if (FORBIDDEN_META_KEYS.has(key)) continue;
+    out[key] = meta[key];
+  }
+  return out;
+}
+
+export function cloneNodeStyle(style: BoardNodeStyle | undefined): BoardNodeStyle | undefined {
+  if (!style) return undefined;
+  return { ...style };
+}
+
+export function cloneEdgeStyle(style: BoardEdgeStyle | undefined): BoardEdgeStyle | undefined {
+  if (!style) return undefined;
+  return { ...style };
+}
+
+export function cloneNode(node: BoardNode): BoardNode {
+  return {
+    ...node,
+    geometry: { ...node.geometry },
+    ...(node.style ? { style: cloneNodeStyle(node.style) } : {}),
+    ...(node.meta ? { meta: cloneMeta(node.meta) } : {}),
+  };
+}
+
+export function cloneEdge(edge: BoardEdge): BoardEdge {
+  return {
+    ...edge,
+    ...(edge.style ? { style: cloneEdgeStyle(edge.style) } : {}),
+    points: edge.points.map((pt) => ({ ...pt })),
+  };
+}
+
+export function cloneGroup(group: BoardGroup): BoardGroup {
+  return {
+    ...group,
+    memberIds: [...group.memberIds],
+  };
 }
 
 export function createBoard(options: {
@@ -162,21 +314,18 @@ export function createBoard(options: {
   version?: number;
   appliedCommandIds?: readonly string[];
   source?: BoardSourceRef;
+  limits?: GraphLimits;
 } = {}): Board {
   const board: Board = {
     id: options.id !== undefined ? assertOpaqueId(options.id, 'boardId') : createOpaqueId('brd'),
     version: options.version ?? 0,
-    nodes: options.nodes ? options.nodes.map((node) => ({ ...node, geometry: { ...node.geometry } })) : [],
-    edges: options.edges
-      ? options.edges.map((edge) => ({ ...edge, points: edge.points.map((pt) => ({ ...pt })) }))
-      : [],
-    groups: options.groups
-      ? options.groups.map((group) => ({ ...group, memberIds: [...group.memberIds] }))
-      : [],
+    nodes: options.nodes ? options.nodes.map(cloneNode) : [],
+    edges: options.edges ? options.edges.map(cloneEdge) : [],
+    groups: options.groups ? options.groups.map(cloneGroup) : [],
     appliedCommandIds: options.appliedCommandIds ? [...options.appliedCommandIds] : [],
     ...(options.source ? { source: { ...options.source } } : {}),
   };
-  validateGraph(board);
+  validateGraph(board, options.limits);
   return board;
 }
 
@@ -216,8 +365,10 @@ export function recomputeEdgePoints(
     };
   }
   if (edge.routing === 'curved') {
-    const midX = (start.x + end.x) / 2;
-    const midY = (start.y + end.y) / 2;
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const midX = (start.x + end.x) / 2 - dy * 0.12;
+    const midY = (start.y + end.y) / 2 + dx * 0.12;
     return {
       ...edge,
       points: [start, { x: midX, y: midY }, end],
@@ -229,9 +380,25 @@ export function recomputeEdgePoints(
   };
 }
 
+function resolveGraphLimits(limits: GraphLimits): Required<GraphLimits> {
+  return {
+    maxNodes: limits.maxNodes,
+    maxEdges: limits.maxEdges,
+    maxGroups: limits.maxGroups,
+    maxGroupDepth: limits.maxGroupDepth,
+    maxTextLength: limits.maxTextLength ?? DEFAULT_GRAPH_LIMITS.maxTextLength,
+    maxLabelLength: limits.maxLabelLength ?? DEFAULT_GRAPH_LIMITS.maxLabelLength,
+    maxAppliedCommandIds: limits.maxAppliedCommandIds ?? DEFAULT_GRAPH_LIMITS.maxAppliedCommandIds,
+    maxBatchIdLength: limits.maxBatchIdLength ?? DEFAULT_GRAPH_LIMITS.maxBatchIdLength,
+    maxMetaKeys: limits.maxMetaKeys ?? DEFAULT_GRAPH_LIMITS.maxMetaKeys,
+    maxMetaStringLength: limits.maxMetaStringLength ?? DEFAULT_GRAPH_LIMITS.maxMetaStringLength,
+  };
+}
+
 function assertFiniteGeometry(node: BoardNode): void {
   const g = node.geometry;
   if (
+    !g ||
     !Number.isFinite(g.x) ||
     !Number.isFinite(g.y) ||
     !Number.isFinite(g.width) ||
@@ -248,10 +415,81 @@ function assertFiniteGeometry(node: BoardNode): void {
   }
 }
 
+function assertValidNodeStyle(nodeId: BoardId, style: BoardNodeStyle | undefined): void {
+  if (style === undefined) return;
+  if (style.fill !== undefined && !isSafeColor(style.fill)) {
+    throw new BoardGraphError('INVALID_STYLE', `Node "${nodeId}" has unsafe fill color`, { nodeId });
+  }
+  if (style.stroke !== undefined && !isSafeColor(style.stroke)) {
+    throw new BoardGraphError('INVALID_STYLE', `Node "${nodeId}" has unsafe stroke color`, { nodeId });
+  }
+  if (style.textColor !== undefined && !isSafeColor(style.textColor)) {
+    throw new BoardGraphError('INVALID_STYLE', `Node "${nodeId}" has unsafe textColor`, { nodeId });
+  }
+  if (style.strokeWidth !== undefined && (!Number.isFinite(style.strokeWidth) || style.strokeWidth < 0 || style.strokeWidth > 64)) {
+    throw new BoardGraphError('INVALID_STYLE', `Node "${nodeId}" has invalid strokeWidth`, { nodeId });
+  }
+  if (style.fontSize !== undefined && (!Number.isFinite(style.fontSize) || style.fontSize < 4 || style.fontSize > 256)) {
+    throw new BoardGraphError('INVALID_STYLE', `Node "${nodeId}" has invalid fontSize`, { nodeId });
+  }
+  if (style.opacity !== undefined && (!Number.isFinite(style.opacity) || style.opacity < 0 || style.opacity > 1)) {
+    throw new BoardGraphError('INVALID_STYLE', `Node "${nodeId}" has invalid opacity`, { nodeId });
+  }
+  if (style.dash !== undefined && style.dash !== 'solid' && style.dash !== 'dashed' && style.dash !== 'dotted') {
+    throw new BoardGraphError('INVALID_STYLE', `Node "${nodeId}" has invalid dash style`, { nodeId });
+  }
+}
+
+function assertValidEdgeStyle(edgeId: BoardId, style: BoardEdgeStyle | undefined): void {
+  if (style === undefined) return;
+  if (style.stroke !== undefined && !isSafeColor(style.stroke)) {
+    throw new BoardGraphError('INVALID_STYLE', `Edge "${edgeId}" has unsafe stroke color`, { edgeId });
+  }
+  if (style.strokeWidth !== undefined && (!Number.isFinite(style.strokeWidth) || style.strokeWidth < 0 || style.strokeWidth > 64)) {
+    throw new BoardGraphError('INVALID_STYLE', `Edge "${edgeId}" has invalid strokeWidth`, { edgeId });
+  }
+  if (style.dash !== undefined && style.dash !== 'solid' && style.dash !== 'dashed' && style.dash !== 'dotted') {
+    throw new BoardGraphError('INVALID_STYLE', `Edge "${edgeId}" has invalid dash style`, { edgeId });
+  }
+}
+
+function assertValidMeta(
+  nodeId: BoardId,
+  meta: Readonly<Record<string, BoardMetaValue>> | undefined,
+  limits: Required<GraphLimits>,
+): void {
+  if (meta === undefined) return;
+  const keys = Object.keys(meta);
+  if (keys.length > limits.maxMetaKeys) {
+    throw new BoardGraphError('LIMIT_EXCEEDED', `Node "${nodeId}" meta exceeds ${limits.maxMetaKeys} keys`, { nodeId });
+  }
+  for (const key of keys) {
+    if (FORBIDDEN_META_KEYS.has(key) || key.length === 0 || key.length > 128) {
+      throw new BoardGraphError('INVALID_META', `Node "${nodeId}" has invalid meta key "${key}"`, { nodeId, key });
+    }
+    const val = meta[key];
+    if (val === null || typeof val === 'boolean') continue;
+    if (typeof val === 'number') {
+      if (!Number.isFinite(val)) {
+        throw new BoardGraphError('INVALID_META', `Node "${nodeId}" meta "${key}" must be finite`, { nodeId, key });
+      }
+      continue;
+    }
+    if (typeof val === 'string') {
+      if (val.length > limits.maxMetaStringLength) {
+        throw new BoardGraphError('LIMIT_EXCEEDED', `Node "${nodeId}" meta "${key}" exceeds max length`, { nodeId, key });
+      }
+      continue;
+    }
+    throw new BoardGraphError('INVALID_META', `Node "${nodeId}" meta "${key}" has unsupported value type`, { nodeId, key });
+  }
+}
+
 export function validateGraph(
   board: Board,
-  limits: GraphLimits = DEFAULT_GRAPH_LIMITS,
+  rawLimits: GraphLimits = DEFAULT_GRAPH_LIMITS,
 ): void {
+  const limits = resolveGraphLimits(rawLimits);
   assertOpaqueId(board.id, 'boardId');
 
   if (!Number.isInteger(board.version) || board.version < 0) {
@@ -282,40 +520,78 @@ export function validateGraph(
   const nodesById = new Map<BoardId, BoardNode>();
   for (const node of board.nodes) {
     const id = registerId(node.id, 'node');
+    if (!isValidNodeKind(node.kind)) {
+      throw new BoardGraphError('INVALID_ENUM', `Node "${id}" has unsupported kind "${String(node.kind)}"`, { nodeId: id, kind: node.kind });
+    }
     assertFiniteGeometry(node);
+    if (!Number.isFinite(node.layerIndex)) {
+      throw new BoardGraphError('INVALID_GEOMETRY', `Node "${id}" has non-finite layerIndex`, { nodeId: id });
+    }
+    if (typeof node.text !== 'string' || node.text.length > limits.maxTextLength) {
+      throw new BoardGraphError('LIMIT_EXCEEDED', `Node "${id}" text exceeds limit ${limits.maxTextLength}`, { nodeId: id });
+    }
+    assertValidNodeStyle(id, node.style);
+    assertValidMeta(id, node.meta, limits);
     nodesById.set(id, node);
   }
 
   const groupsById = new Map<BoardId, BoardGroup>();
   for (const group of board.groups) {
     const id = registerId(group.id, 'group');
+    if (!Number.isFinite(group.layerIndex)) {
+      throw new BoardGraphError('INVALID_GEOMETRY', `Group "${id}" has non-finite layerIndex`, { groupId: id });
+    }
+    if (group.name !== undefined && (typeof group.name !== 'string' || group.name.length > limits.maxLabelLength)) {
+      throw new BoardGraphError('LIMIT_EXCEEDED', `Group "${id}" name exceeds limit ${limits.maxLabelLength}`, { groupId: id });
+    }
     groupsById.set(id, group);
   }
 
   for (const edge of board.edges) {
-    registerId(edge.id, 'edge');
+    const edgeId = registerId(edge.id, 'edge');
     if (edge.from === edge.to) {
       throw new BoardGraphError(
         'SELF_LOOP',
-        `Edge "${edge.id}" cannot connect node "${edge.from}" to itself`,
-        { edgeId: edge.id, nodeId: edge.from },
+        `Edge "${edgeId}" cannot connect node "${edge.from}" to itself`,
+        { edgeId, nodeId: edge.from },
       );
     }
     if (!nodesById.has(edge.from)) {
       const code: GraphErrorCode = groupsById.has(edge.from) ? 'INVALID_ENDPOINT' : 'DANGLING_EDGE';
       throw new BoardGraphError(
         code,
-        `Edge "${edge.id}" references missing or non-node source "${edge.from}"`,
-        { edgeId: edge.id, endpoint: 'from', refId: edge.from },
+        `Edge "${edgeId}" references missing or non-node source "${edge.from}"`,
+        { edgeId, endpoint: 'from', refId: edge.from },
       );
     }
     if (!nodesById.has(edge.to)) {
       const code: GraphErrorCode = groupsById.has(edge.to) ? 'INVALID_ENDPOINT' : 'DANGLING_EDGE';
       throw new BoardGraphError(
         code,
-        `Edge "${edge.id}" references missing or non-node target "${edge.to}"`,
-        { edgeId: edge.id, endpoint: 'to', refId: edge.to },
+        `Edge "${edgeId}" references missing or non-node target "${edge.to}"`,
+        { edgeId, endpoint: 'to', refId: edge.to },
       );
+    }
+    if (!isValidEdgeRouting(edge.routing)) {
+      throw new BoardGraphError('INVALID_ENUM', `Edge "${edgeId}" has unsupported routing "${String(edge.routing)}"`, { edgeId });
+    }
+    if (edge.startHead !== undefined && !isValidArrowhead(edge.startHead)) {
+      throw new BoardGraphError('INVALID_ENUM', `Edge "${edgeId}" has unsupported startHead "${String(edge.startHead)}"`, { edgeId });
+    }
+    if (edge.endHead !== undefined && !isValidArrowhead(edge.endHead)) {
+      throw new BoardGraphError('INVALID_ENUM', `Edge "${edgeId}" has unsupported endHead "${String(edge.endHead)}"`, { edgeId });
+    }
+    if (!Number.isFinite(edge.layerIndex)) {
+      throw new BoardGraphError('INVALID_GEOMETRY', `Edge "${edgeId}" has non-finite layerIndex`, { edgeId });
+    }
+    if (edge.label !== undefined && (typeof edge.label !== 'string' || edge.label.length > limits.maxLabelLength)) {
+      throw new BoardGraphError('LIMIT_EXCEEDED', `Edge "${edgeId}" label exceeds limit ${limits.maxLabelLength}`, { edgeId });
+    }
+    assertValidEdgeStyle(edgeId, edge.style);
+    for (const pt of edge.points) {
+      if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
+        throw new BoardGraphError('INVALID_GEOMETRY', `Edge "${edgeId}" has non-finite point coordinates`, { edgeId });
+      }
     }
   }
 
@@ -323,6 +599,7 @@ export function validateGraph(
   const childGroupsByParent = new Map<BoardId, Set<BoardId>>();
   const ownerGroupOfNode = new Map<BoardId, BoardId>();
   const ownerGroupOfGroup = new Map<BoardId, BoardId>();
+  const listedChildGroups = new Map<BoardId, BoardId>();
 
   const addGroupEdge = (parentId: BoardId, childId: BoardId): void => {
     if (parentId === childId) {
@@ -399,6 +676,7 @@ export function validateGraph(
           );
         }
         ownerGroupOfGroup.set(memberId, group.id);
+        listedChildGroups.set(memberId, group.id);
         addGroupEdge(group.id, memberId);
       } else {
         throw new BoardGraphError(
@@ -407,24 +685,6 @@ export function validateGraph(
           { groupId: group.id, memberId },
         );
       }
-    }
-  }
-
-  for (const node of board.nodes) {
-    if (node.groupId !== null && !groupsById.has(node.groupId)) {
-      throw new BoardGraphError(
-        'MISSING_REFERENCE',
-        `Node "${node.id}" references missing groupId "${node.groupId}"`,
-        { nodeId: node.id, groupId: node.groupId },
-      );
-    }
-    const memberOwner = ownerGroupOfNode.get(node.id);
-    if (node.groupId !== null && memberOwner !== undefined && memberOwner !== node.groupId) {
-      throw new BoardGraphError(
-        'CONFLICTING_GROUP_PARENT',
-        `Node "${node.id}" has groupId "${node.groupId}" but is listed in group "${memberOwner}"`,
-        { nodeId: node.id, groupId: node.groupId, memberOwner },
-      );
     }
   }
 
@@ -472,6 +732,45 @@ export function validateGraph(
   for (const group of board.groups) {
     dfs(group.id);
   }
+
+  // Enforce bidirectional group-membership invariant:
+  // node.groupId === g.id <=> g.memberIds.includes(node.id)
+  // child.parentGroupId === p.id <=> p.memberIds.includes(child.id)
+  for (const node of board.nodes) {
+    if (node.groupId !== null && !groupsById.has(node.groupId)) {
+      throw new BoardGraphError(
+        'MISSING_REFERENCE',
+        `Node "${node.id}" references missing groupId "${node.groupId}"`,
+        { nodeId: node.id, groupId: node.groupId },
+      );
+    }
+    const memberOwner = ownerGroupOfNode.get(node.id) ?? null;
+    if (node.groupId !== null && memberOwner !== null && memberOwner !== node.groupId) {
+      throw new BoardGraphError(
+        'CONFLICTING_GROUP_PARENT',
+        `Node "${node.id}" has groupId "${node.groupId}" but is listed in group "${memberOwner}"`,
+        { nodeId: node.id, groupId: node.groupId, memberOwner },
+      );
+    }
+    if (node.groupId !== memberOwner) {
+      throw new BoardGraphError(
+        'INCONSISTENT_GROUP_MEMBERSHIP',
+        `Node "${node.id}" groupId (${String(node.groupId)}) does not match group memberIds (${String(memberOwner)})`,
+        { nodeId: node.id, groupId: node.groupId, memberOwner },
+      );
+    }
+  }
+
+  for (const group of board.groups) {
+    const listedParent = listedChildGroups.get(group.id) ?? null;
+    if (group.parentGroupId !== listedParent) {
+      throw new BoardGraphError(
+        'INCONSISTENT_GROUP_MEMBERSHIP',
+        `Group "${group.id}" parentGroupId (${String(group.parentGroupId)}) does not match parent memberIds (${String(listedParent)})`,
+        { groupId: group.id, parentGroupId: group.parentGroupId, listedParent },
+      );
+    }
+  }
 }
 
 export interface GroupExpansion {
@@ -479,8 +778,23 @@ export interface GroupExpansion {
   readonly nodeIds: ReadonlySet<BoardId>;
 }
 
+/**
+ * Expands a group recursively in O(N + G) time using pre-indexed adjacency maps.
+ */
 export function resolveGroupMembers(board: Board, rootGroupId: BoardId): GroupExpansion {
-  const groupsById = new Map(board.groups.map((group) => [group.id, group]));
+  const groupsById = new Map<BoardId, BoardGroup>();
+  const childGroupsByParent = new Map<BoardId, BoardId[]>();
+  for (const group of board.groups) {
+    groupsById.set(group.id, group);
+    if (group.parentGroupId !== null) {
+      let list = childGroupsByParent.get(group.parentGroupId);
+      if (!list) {
+        list = [];
+        childGroupsByParent.set(group.parentGroupId, list);
+      }
+      list.push(group.id);
+    }
+  }
   if (!groupsById.has(rootGroupId)) {
     throw new BoardGraphError(
       'MISSING_REFERENCE',
@@ -488,7 +802,21 @@ export function resolveGroupMembers(board: Board, rootGroupId: BoardId): GroupEx
       { groupId: rootGroupId },
     );
   }
-  const nodesById = new Map(board.nodes.map((node) => [node.id, node]));
+
+  const nodesById = new Map<BoardId, BoardNode>();
+  const nodesByGroup = new Map<BoardId, BoardId[]>();
+  for (const node of board.nodes) {
+    nodesById.set(node.id, node);
+    if (node.groupId !== null) {
+      let list = nodesByGroup.get(node.groupId);
+      if (!list) {
+        list = [];
+        nodesByGroup.set(node.groupId, list);
+      }
+      list.push(node.id);
+    }
+  }
+
   const visitedGroups = new Set<BoardId>();
   const visitingGroups = new Set<BoardId>();
   const memberNodes = new Set<BoardId>();
@@ -511,11 +839,11 @@ export function resolveGroupMembers(board: Board, rootGroupId: BoardId): GroupEx
           walk(memberId);
         }
       }
-      for (const node of board.nodes) {
-        if (node.groupId === groupId) memberNodes.add(node.id);
+      for (const nodeId of nodesByGroup.get(groupId) ?? []) {
+        memberNodes.add(nodeId);
       }
-      for (const childGroup of board.groups) {
-        if (childGroup.parentGroupId === groupId) walk(childGroup.id);
+      for (const childGroupId of childGroupsByParent.get(groupId) ?? []) {
+        walk(childGroupId);
       }
     }
 
@@ -531,4 +859,74 @@ export function normalizeLayerIndices<T extends { readonly layerIndex: number }>
   items: readonly T[],
 ): readonly T[] {
   return items.map((item, idx) => (item.layerIndex === idx ? item : { ...item, layerIndex: idx }));
+}
+
+export interface BoardOutline {
+  readonly boardId: BoardId;
+  readonly version: number;
+  readonly counts: {
+    readonly nodes: number;
+    readonly edges: number;
+    readonly groups: number;
+    readonly frames: number;
+  };
+  readonly frames: readonly { readonly id: BoardId; readonly title: string; readonly kind: BoardNodeKind }[];
+  readonly groups: readonly {
+    readonly id: BoardId;
+    readonly name: string;
+    readonly parentGroupId: BoardId | null;
+    readonly memberCount: number;
+  }[];
+  readonly nodes: readonly {
+    readonly id: BoardId;
+    readonly kind: BoardNodeKind;
+    readonly text: string;
+    readonly groupId: BoardId | null;
+    readonly locked: boolean;
+  }[];
+  readonly connections: readonly {
+    readonly id: BoardId;
+    readonly from: BoardId;
+    readonly to: BoardId;
+    readonly label?: string;
+    readonly routing: BoardEdgeRouting;
+  }[];
+}
+
+export function summarizeBoardOutline(board: Board): BoardOutline {
+  const frames = board.nodes
+    .filter((node) => node.kind === 'frame' || node.kind === 'swimlane')
+    .map((node) => ({ id: node.id, title: node.text, kind: node.kind }));
+
+  return {
+    boardId: board.id,
+    version: board.version,
+    counts: {
+      nodes: board.nodes.length,
+      edges: board.edges.length,
+      groups: board.groups.length,
+      frames: frames.length,
+    },
+    frames,
+    groups: board.groups.map((group) => ({
+      id: group.id,
+      name: group.name ?? '',
+      parentGroupId: group.parentGroupId,
+      memberCount: group.memberIds.length,
+    })),
+    nodes: board.nodes.map((node) => ({
+      id: node.id,
+      kind: node.kind,
+      text: node.text,
+      groupId: node.groupId,
+      locked: node.locked,
+    })),
+    connections: board.edges.map((edge) => ({
+      id: edge.id,
+      from: edge.from,
+      to: edge.to,
+      ...(edge.label !== undefined ? { label: edge.label } : {}),
+      routing: edge.routing,
+    })),
+  };
 }

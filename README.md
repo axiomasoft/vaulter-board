@@ -1,29 +1,43 @@
 # vaulter-board
 
-Boards and diagrams extension module for Vaulter Office (`EX02`).
+Collaborative whiteboards and diagrams extension module for Vaulter Office (`vaulter/board`).
 
-## Components
+## Packages
 
-- `contracts/host/v1/module.json`: Host capability manifest (`vaulter.host.module/v1`, `contractMajor: 1`).
-- `packages/runtime/src/graph.ts`: Pure immutable graph model (nodes, edges, groups, lock state, layer ordering, opaque IDs, cycle detection, geometry separation).
-- `packages/runtime/src/commands.ts`: Atomic batch command processor with optimistic version checks, idempotent `batchId` deduplication, group-preserving moves, delete/undo restoring incident edges, and read-only rollback enforcement.
-- `packages/runtime/src/readVsdx.ts`: Bounded read-only `.vsdx` archive parser and importer producing a new `Board` without modifying the original file, reporting unknown shapes and truncations as per-page losses.
-- `packages/runtime/src/index.ts`: Public runtime entry point (zero Vue/DOM dependencies).
-- `packages/vue/src/Board.vue`: Isolated Vue 3 SVG board viewer/shell with safe static fallback (`vaulter/board-static`).
-- `packages/vue/src/index.ts`: Public Vue entry point exporting `VaulterBoard` and viewer keys.
+- **`packages/board/` (`axiomasoft/vaulter-board`)**: Canonical Laravel 13 / Packman backend package (`Vaulter\Board\`) integrating with `vaulter-core`, `vaulter-drive`, `vaulter-documents`, and `vaulter-media`:
+  - `VaulterBoardServiceProvider`, `BoardModule`, `BoardBindings` (Octane-safe `scoped()` bindings)
+  - `BoardDocumentType` (`vaulter/board`, `RequiresCommandWrite`), `BoardFileHandler` (`.vboard`, `.vsdx`), `BoardRouteLabelSource`
+  - PostgreSQL 18.7 / SQLite schema (`v_board_commands`, `v_board_projections`, `v_board_imports`, `v_board_comments`) with 100% indexed foreign keys
+  - HTTP v1 API (`/api/vaulter-board/v1/*`) with pre/post-read ACL checks, 404 masking, strong `ETag` / `If-Match` / `X-Vaulter-If-Match`, SHA-256 payload-digest idempotency, RFC 9457 `application/problem+json` errors, VSDX import with Media blob pinning, SVG/JSON/Mermaid export, and anchored comments
+- **`packages/runtime/` (`@vaulter/board-runtime`)**: Browser-safe pure TypeScript immutable graph engine, atomic 16-op command processor, multi-step undo/redo history, bounded `.vsdx` reader & writer (`fflate` + pure TS SHA-256/CRC-32), XSS-safe SVG exporter, and Mermaid flowchart importer/exporter.
+- **`packages/vue/` (`@vaulter/board-vue`)**: Interactive Vue 3 SVG canvas (`VaulterBoard`) rendering all 19 shape kinds, arrowheads, curved/elbow edges, group outlines, drag/zoom/pan, alignment/distribution, multi-step undo/redo, safe static fallback (`vaulter/board-static`), typed HTTP client (`createBoardClient`, `BoardApiError`), and `./style.css`.
+- **`contracts/`**:
+  - `contracts/host/v1/module.json`: Strict `@vaulter/host` module manifest validated against `validateModuleManifest()`.
+  - `contracts/v1/capabilities.json`: Extended operational metadata, `OP_CATALOG`, limits, and rollback contract.
+  - `contracts/http-v1.yaml`: OpenAPI 3.1 HTTP v1 contract.
 
-## Checks
-
-Zero external runtime dependencies are required; tests run natively on Node.js (`>=22.6`):
+## Local Verification
 
 ```bash
-npm ci
-npm test -- tests/graph.test.ts
-node tests/consumer/host-contract.mjs
-```
+# PHP Quality & Tests (SQLite & PostgreSQL 18.7)
+composer validate --no-check-publish --no-check-version --strict --no-interaction
+composer lint:check
+composer analyse
+composer refactor:check
+composer test:types
+composer test
+php scripts/ci/migrate-pg.php && psql -v ON_ERROR_STOP=1 -f scripts/ci/unindexed-fks.sql
 
-`vitest.config.ts` and `tsconfig.json` are included for host workspaces that run Vitest and `vue-tsc`.
+# Engineering rails & stop-cranes
+python3 scripts/ci/engineering-rails.py --root . && python3 scripts/ci/engineering-rails.py --self-test
+
+# Node / TypeScript / Vue
+npm run build
+npm run typecheck
+npm run test:contract
+npm test
+```
 
 ## Rollback
 
-Register only `vaulter/board-static` (`mode: 'view'`), disable write commands, and preserve access to the original `.vsdx` file.
+Register only `vaulter/board-static` (`mode: 'view'`), set `vaulter-board.commands = false` to disable write batches, and preserve read access to original pinned `.vsdx` blobs in `vaulter-media`.

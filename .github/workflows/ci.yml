@@ -104,7 +104,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
-        uses: ./.github/actions/setup-node
+        uses: $/.github/actions/setup-node
         with:
           node-version: "26.13.1"
           install: "false"
@@ -118,7 +118,7 @@ jobs:
         run: scripts/ci/checkout-ecosystem.sh vaulter packman
 
       - name: Setup PHP and Composer
-        uses: ./.github/actions/setup-php
+        uses: $/.github/actions/setup-php
         with:
           php-version: "8.5"
           extensions: mbstring, xml, xmlreader, zip, pdo_pgsql, pgsql, pdo_sqlite, sqlite3
@@ -145,7 +145,7 @@ jobs:
         run: composer test:types
 
       - name: Lint workflows
-        uses: ./.github/actions/lint-workflows
+        uses: $/.github/actions/lint-workflows
 
   php:
     name: PHP ${{ matrix.php }} / PG ${{ matrix.postgres }}
@@ -198,7 +198,7 @@ jobs:
         run: scripts/ci/checkout-ecosystem.sh vaulter packman
 
       - name: Setup PHP and Composer
-        uses: ./.github/actions/setup-php
+        uses: $/.github/actions/setup-php
         with:
           php-version: ${{ matrix.php }}
           extensions: mbstring, xml, xmlreader, zip, pdo_pgsql, pgsql, pdo_sqlite, sqlite3
@@ -250,7 +250,7 @@ jobs:
         run: scripts/ci/checkout-ecosystem.sh vaulter
 
       - name: Setup Node
-        uses: ./.github/actions/setup-node
+        uses: $/.github/actions/setup-node
         with:
           node-version: "26.13.1"
 

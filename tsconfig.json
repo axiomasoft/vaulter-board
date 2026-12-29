@@ -3,10 +3,15 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
     "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
     "skipLibCheck": true,
-    "declaration": true,
     "noEmit": true,
     "resolveJsonModule": true,
     "isolatedModules": true,
@@ -14,8 +19,12 @@
     "erasableSyntaxOnly": true
   },
   "include": [
-    "packages/*/src/**/*.ts",
-    "packages/*/src/**/*.vue",
+    "packages/runtime/src/**/*.ts",
     "tests/**/*.ts"
+  ],
+  "exclude": [
+    "dist",
+    "node_modules",
+    "vendor"
   ]
 }

@@ -1,0 +1,353 @@
+openapi: 3.1.0
+info:
+  title: Vaulter Board HTTP API v1
+  version: 1.0.0
+  description: >
+    Collaborative whiteboards and diagrams API backed by Vaulter Drive,
+    Documents, and Media. Every error response uses RFC 9457
+    application/problem+json with Cache-Control: private, no-store and
+    X-Vaulter-Api-Version: 1.
+servers:
+  - url: /api/vaulter-board/v1
+paths:
+  /drives/{drive}/boards:
+    post:
+      operationId: vaulter.board.v1.boards.store
+      summary: Create a new board document in a drive (optionally from a built-in template)
+      parameters:
+        - name: drive
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                parent_id:
+                  type: [string, 'null']
+                template:
+                  type: string
+                  enum: [blank, flowchart, kanban, architecture, retrospective]
+      responses:
+        '201':
+          description: Board created
+          headers:
+            ETag:
+              schema:
+                type: string
+            Cache-Control:
+              schema:
+                type: string
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '413':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+
+  /drives/{drive}/boards/import-vsdx:
+    post:
+      operationId: vaulter.board.v1.boards.import_vsdx
+      summary: Import a read-only Visio .vsdx archive into a new native Vaulter Board document
+      parameters:
+        - name: drive
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, content_b64]
+              properties:
+                name:
+                  type: string
+                parent_id:
+                  type: [string, 'null']
+                request_key:
+                  type: string
+                content_b64:
+                  type: string
+      responses:
+        '200':
+          description: Idempotent replay of an earlier import
+        '201':
+          description: Board imported and original .vsdx pinned in Vaulter Media
+        '409':
+          $ref: '#/components/responses/Problem'
+        '413':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+
+  /boards/{node}:
+    get:
+      operationId: vaulter.board.v1.boards.show
+      summary: Read board snapshot, metadata, capabilities, and strong ETag
+      parameters:
+        - name: node
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Board snapshot
+          headers:
+            ETag:
+              schema:
+                type: string
+            Cache-Control:
+              schema:
+                type: string
+        '404':
+          $ref: '#/components/responses/Problem'
+
+  /boards/{node}/batches:
+    post:
+      operationId: vaulter.board.v1.batches.commit
+      summary: Atomically apply a validated command batch with optimistic concurrency and SHA-256 idempotency
+      parameters:
+        - name: node
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            type: string
+        - name: X-Vaulter-If-Match
+          in: header
+          required: false
+          schema:
+            type: string
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ops]
+              properties:
+                batch_id:
+                  type: string
+                expected_version:
+                  type: integer
+                ops:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    type: object
+      responses:
+        '200':
+          description: Batch committed or idempotently replayed
+          headers:
+            ETag:
+              schema:
+                type: string
+        '404':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '412':
+          $ref: '#/components/responses/Problem'
+        '413':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '428':
+          $ref: '#/components/responses/Problem'
+
+  /boards/{node}/outline:
+    get:
+      operationId: vaulter.board.v1.boards.outline
+      summary: Read AI/search-ready structured outline of frames, groups, nodes, and connections
+      parameters:
+        - name: node
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Structured board outline
+        '404':
+          $ref: '#/components/responses/Problem'
+
+  /boards/{node}/export:
+    post:
+      operationId: vaulter.board.v1.boards.export
+      summary: Export a board as SVG, canonical JSON, or Mermaid flowchart (requires Ability::Download)
+      parameters:
+        - name: node
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [format]
+              properties:
+                format:
+                  type: string
+                  enum: [svg, json, mermaid]
+                direction:
+                  type: string
+                  enum: [TD, LR, RL, BT]
+      responses:
+        '200':
+          description: Exported board artifact
+        '404':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+
+  /boards/{node}/comments:
+    get:
+      operationId: vaulter.board.v1.comments.index
+      summary: List anchored comments on a board
+      parameters:
+        - name: node
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Comment list
+        '404':
+          $ref: '#/components/responses/Problem'
+    post:
+      operationId: vaulter.board.v1.comments.store
+      summary: Create an anchored comment on a board node, edge, group, or canvas region
+      parameters:
+        - name: node
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target_type, body]
+              properties:
+                target_type:
+                  type: string
+                  enum: [node, edge, group, region]
+                target_id:
+                  type: [string, 'null']
+                anchor_x:
+                  type: number
+                anchor_y:
+                  type: number
+                body:
+                  type: string
+      responses:
+        '201':
+          description: Comment created
+        '404':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+
+  /boards/{node}/comments/{comment}:
+    patch:
+      operationId: vaulter.board.v1.comments.update
+      summary: Update body or resolve/reopen an anchored board comment
+      parameters:
+        - name: node
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: comment
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                body:
+                  type: string
+                resolved:
+                  type: boolean
+      responses:
+        '200':
+          description: Comment updated
+        '404':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+
+components:
+  responses:
+    Problem:
+      description: RFC 9457 Problem Details envelope
+      headers:
+        Cache-Control:
+          schema:
+            type: string
+            example: private, no-store
+        X-Vaulter-Api-Version:
+          schema:
+            type: string
+            example: '1'
+      content:
+        application/problem+json:
+          schema:
+            type: object
+            required: [type, title, status, code, detail, retryable, request_id, meta]
+            properties:
+              type:
+                type: string
+              title:
+                type: string
+              status:
+                type: integer
+              code:
+                type: string
+              detail:
+                type: string
+              retryable:
+                type: boolean
+              request_id:
+                type: string
+              meta:
+                type: object

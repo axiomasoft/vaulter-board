@@ -1,0 +1,48 @@
+{
+    "schema": "vaulter.release/v2",
+    "php": [
+        {
+            "name": "axiomasoft/vaulter-board",
+            "path": "packages/board",
+            "split": "axiomasoft/vaulter-board",
+            "channel": "private",
+            "release_line": "php-board",
+            "tag_prefix": "board-v",
+            "license": "proprietary",
+            "access": "restricted",
+            "tested_ranges": {
+                "axiomasoft/vaulter-core": "^1.0",
+                "axiomasoft/vaulter-drive": "^1.0",
+                "axiomasoft/vaulter-documents": "^1.0",
+                "axiomasoft/vaulter-media": "^1.0"
+            }
+        }
+    ],
+    "npm": [
+        {
+            "name": "@vaulter/board-runtime",
+            "path": "packages/runtime",
+            "api": "1",
+            "channel": "private",
+            "release_line": "npm-board-runtime",
+            "tag_prefix": "@vaulter/board-runtime@",
+            "registry": "https://registry.npmjs.org",
+            "access": "restricted",
+            "tested_ranges": {}
+        },
+        {
+            "name": "@vaulter/board-vue",
+            "path": "packages/vue",
+            "api": "1",
+            "channel": "private",
+            "release_line": "npm-board-vue",
+            "tag_prefix": "@vaulter/board-vue@",
+            "registry": "https://registry.npmjs.org",
+            "access": "restricted",
+            "tested_ranges": {
+                "@vaulter/board-runtime": "^1.0"
+            }
+        }
+    ],
+    "images": []
+}

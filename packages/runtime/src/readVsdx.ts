@@ -1,21 +1,22 @@
-import { createHash } from 'node:crypto';
-import { inflateRawSync } from 'node:zlib';
+import { Inflate } from 'fflate';
 import {
   assertOpaqueId,
   createBoard,
   createOpaqueId,
   recomputeEdgePoints,
-  validateGraph,
   type Board,
   type BoardEdge,
+  type BoardGroup,
   type BoardId,
   type BoardNode,
   type BoardNodeKind,
   type Point,
 } from './graph.ts';
+import { crc32, sha256Hex } from './sha256.ts';
 
 const PX_PER_INCH = 96;
 const MAX_MAGNITUDE = 1e5;
+const FORBIDDEN_ATTR_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
 
 export type VsdxErrorCode =
   | 'not-vsdx'
@@ -39,9 +40,11 @@ export class VsdxError extends Error {
 export interface VsdxLimits {
   readonly maxPages: number;
   readonly maxShapesPerPage: number;
+  readonly maxTotalShapes: number;
   readonly maxDepth: number;
   readonly maxTextLength: number;
   readonly maxXmlBytes: number;
+  readonly maxXmlElements: number;
   readonly maxZipParts: number;
   readonly maxZipPartBytes: number;
   readonly maxZipTotalBytes: number;
@@ -50,9 +53,11 @@ export interface VsdxLimits {
 export const DEFAULT_VSDX_LIMITS: VsdxLimits = {
   maxPages: 200,
   maxShapesPerPage: 5000,
+  maxTotalShapes: 20000,
   maxDepth: 32,
   maxTextLength: 20000,
   maxXmlBytes: 32 * 1024 * 1024,
+  maxXmlElements: 250000,
   maxZipParts: 5000,
   maxZipPartBytes: 64 * 1024 * 1024,
   maxZipTotalBytes: 512 * 1024 * 1024,
@@ -155,9 +160,68 @@ const TEXT_NODE = '#text';
 interface ZipEntry {
   readonly name: string;
   readonly method: number;
+  readonly crc32: number;
   readonly compressedSize: number;
   readonly uncompressedSize: number;
   readonly localHeaderOffset: number;
+}
+
+function emptyDict(): Record<string, string> {
+  return Object.create(null) as Record<string, string>;
+}
+
+/**
+ * Streaming bounded raw DEFLATE inflation using fflate.Inflate.
+ * Aborts immediately before allocating past maxOutputLength to neutralize zip bombs.
+ */
+function boundedInflateRaw(compressed: Uint8Array, maxOutputLength: number): Uint8Array {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let overflow = false;
+  let streamError: unknown = null;
+
+  const inflater = new Inflate((chunk) => {
+    if (overflow) return;
+    total += chunk.length;
+    if (total > maxOutputLength) {
+      overflow = true;
+      return;
+    }
+    chunks.push(chunk);
+  });
+
+  const CHUNK_SIZE = 16 * 1024;
+  try {
+    for (let offset = 0; offset < compressed.length; offset += CHUNK_SIZE) {
+      const end = Math.min(offset + CHUNK_SIZE, compressed.length);
+      const isFinal = end === compressed.length;
+      inflater.push(compressed.subarray(offset, end), isFinal);
+      if (overflow) {
+        throw new VsdxError('zip-limit', `Inflated entry exceeds limit ${maxOutputLength}`);
+      }
+    }
+    if (compressed.length === 0) {
+      inflater.push(new Uint8Array(0), true);
+    }
+  } catch (err) {
+    streamError = err;
+  }
+
+  if (overflow) {
+    throw new VsdxError('zip-limit', `Inflated entry exceeds limit ${maxOutputLength}`);
+  }
+  if (streamError !== null) {
+    if (streamError instanceof VsdxError) throw streamError;
+    throw new VsdxError('invalid-zip', 'Corrupt compressed stream in zip archive');
+  }
+
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, pos);
+    pos += chunk.length;
+  }
+  return out;
 }
 
 function normalizeZipPath(raw: string): string {
@@ -247,12 +311,15 @@ class BoundedZip {
     let eocd = -1;
     for (let i = bytes.length - 22; i >= bytes.length - maxScan; i--) {
       if (readUint32LE(bytes, i) === 0x06054b50) {
-        eocd = i;
-        break;
+        const commentLen = readUint16LE(bytes, i + 20);
+        if (i + 22 + commentLen === bytes.length) {
+          eocd = i;
+          break;
+        }
       }
     }
     if (eocd < 0) {
-      throw new VsdxError('invalid-zip', 'Zip end-of-central-directory record not found');
+      throw new VsdxError('invalid-zip', 'Valid zip end-of-central-directory record not found');
     }
 
     const totalEntries = readUint16LE(bytes, eocd + 10);
@@ -262,38 +329,60 @@ class BoundedZip {
     if (totalEntries > limits.maxZipParts) {
       throw new VsdxError('zip-limit', `Zip entry count ${totalEntries} exceeds limit ${limits.maxZipParts}`);
     }
-    if (cdOffset + cdSize > bytes.length) {
-      throw new VsdxError('invalid-zip', 'Central directory extends past end of file');
+    const cdEnd = cdOffset + cdSize;
+    if (cdEnd > eocd || cdEnd > bytes.length) {
+      throw new VsdxError('invalid-zip', 'Central directory extends past EOCD or end of file');
     }
 
     const entries = new Map<string, ZipEntry>();
+    const seenLower = new Set<string>();
     let pos = cdOffset;
     for (let i = 0; i < totalEntries; i++) {
-      if (pos + 46 > bytes.length || readUint32LE(bytes, pos) !== 0x02014b50) {
+      if (pos + 46 > cdEnd || readUint32LE(bytes, pos) !== 0x02014b50) {
         throw new VsdxError('invalid-zip', 'Invalid central directory header');
       }
       const method = readUint16LE(bytes, pos + 10);
+      const entryCrc = readUint32LE(bytes, pos + 16);
       const compressedSize = readUint32LE(bytes, pos + 20);
       const uncompressedSize = readUint32LE(bytes, pos + 24);
       const nameLen = readUint16LE(bytes, pos + 28);
       const extraLen = readUint16LE(bytes, pos + 30);
       const commentLen = readUint16LE(bytes, pos + 32);
       const localHeaderOffset = readUint32LE(bytes, pos + 42);
-      if (pos + 46 + nameLen > bytes.length) {
-        throw new VsdxError('invalid-zip', 'Truncated zip entry name');
+      const nextPos = pos + 46 + nameLen + extraLen + commentLen;
+      if (nextPos > cdEnd) {
+        throw new VsdxError('invalid-zip', 'Central directory entry extends past directory bounds');
       }
       const rawName = textDecoder.decode(bytes.subarray(pos + 46, pos + 46 + nameLen));
       if (!rawName.endsWith('/')) {
         const name = normalizeZipPath(rawName);
+        const lower = name.toLowerCase();
+        if (seenLower.has(lower)) {
+          throw new VsdxError('invalid-zip', `Duplicate zip entry "${name}"`);
+        }
+        seenLower.add(lower);
+        if (compressedSize > limits.maxZipPartBytes) {
+          throw new VsdxError(
+            'zip-limit',
+            `Entry "${name}" compressed size ${compressedSize} exceeds limit ${limits.maxZipPartBytes}`,
+          );
+        }
         if (uncompressedSize > limits.maxZipPartBytes) {
           throw new VsdxError(
             'zip-limit',
             `Entry "${name}" uncompressed size ${uncompressedSize} exceeds limit ${limits.maxZipPartBytes}`,
           );
         }
-        entries.set(name, { name, method, compressedSize, uncompressedSize, localHeaderOffset });
+        entries.set(name, {
+          name,
+          method,
+          crc32: entryCrc,
+          compressedSize,
+          uncompressedSize,
+          localHeaderOffset,
+        });
       }
-      pos += 46 + nameLen + extraLen + commentLen;
+      pos = nextPos;
     }
 
     return new BoundedZip(bytes, entries, limits, inflateRaw);
@@ -303,6 +392,10 @@ class BoundedZip {
     const key = normalizeZipPath(part);
     const entry = this.entries.get(key);
     if (!entry) return null;
+
+    if (entry.compressedSize > this.limits.maxZipPartBytes || entry.uncompressedSize > this.limits.maxZipPartBytes) {
+      throw new VsdxError('zip-limit', `Entry "${key}" exceeds maxZipPartBytes`);
+    }
 
     const lfh = entry.localHeaderOffset;
     if (lfh + 30 > this.bytes.length || readUint32LE(this.bytes, lfh) !== 0x04034b50) {
@@ -316,15 +409,25 @@ class BoundedZip {
       throw new VsdxError('invalid-zip', `Compressed data truncated for "${key}"`);
     }
 
+    const remainingTotal = this.limits.maxZipTotalBytes - this.extractedTotal;
+    const effectiveLimit = Math.min(this.limits.maxZipPartBytes, remainingTotal);
+    if (effectiveLimit < 0 || entry.uncompressedSize > effectiveLimit) {
+      throw new VsdxError('zip-limit', `Extracting "${key}" would exceed zip extraction limits`);
+    }
+
     const compressed = this.bytes.subarray(dataStart, dataEnd);
     let out: Uint8Array;
     if (entry.method === 0) {
+      if (compressed.length > effectiveLimit) {
+        throw new VsdxError('zip-limit', `Stored entry "${key}" exceeds zip size limits`);
+      }
       out = compressed.slice();
     } else if (entry.method === 8) {
       try {
-        out = this.inflateRaw(compressed, this.limits.maxZipPartBytes);
-      } catch {
-        throw new VsdxError('zip-limit', `Failed to inflate "${key}" within size limit ${this.limits.maxZipPartBytes}`);
+        out = this.inflateRaw(compressed, effectiveLimit);
+      } catch (err) {
+        if (err instanceof VsdxError) throw err;
+        throw new VsdxError('zip-limit', `Failed to inflate "${key}" within size limit ${effectiveLimit}`);
       }
     } else {
       throw new VsdxError('unsupported-compression', `Unsupported zip compression method ${entry.method} in "${key}"`);
@@ -333,9 +436,16 @@ class BoundedZip {
     if (out.length > this.limits.maxZipPartBytes) {
       throw new VsdxError('zip-limit', `Inflated entry "${key}" exceeds maxZipPartBytes`);
     }
+    if (out.length !== entry.uncompressedSize) {
+      throw new VsdxError('invalid-zip', `Size mismatch for entry "${key}"`);
+    }
+    if (crc32(out) !== entry.crc32) {
+      throw new VsdxError('invalid-zip', `CRC-32 mismatch for entry "${key}"`);
+    }
+
     this.extractedTotal += out.length;
     if (this.extractedTotal > this.limits.maxZipTotalBytes) {
-      throw new VsdxError('zip-limit', `Extracted archive size exceeds maxZipTotalBytes`);
+      throw new VsdxError('zip-limit', 'Extracted archive size exceeds maxZipTotalBytes');
     }
     return out;
   }
@@ -346,18 +456,19 @@ class BoundedZip {
     if (raw.length > this.limits.maxXmlBytes) {
       throw new VsdxError('zip-limit', `XML part "${part}" exceeds maxXmlBytes ${this.limits.maxXmlBytes}`);
     }
-    return parseXml(textDecoder.decode(raw));
+    return parseXml(textDecoder.decode(raw), 128, this.limits.maxXmlElements);
   }
 
   readRels(part: string): { id: string; type: string; target: string }[] {
-    const relsPath = part === ''
-      ? '_rels/.rels'
-      : (() => {
-          const slash = part.lastIndexOf('/');
-          const dir = slash >= 0 ? part.slice(0, slash + 1) : '';
-          const file = slash >= 0 ? part.slice(slash + 1) : part;
-          return `${dir}_rels/${file}.rels`;
-        })();
+    const relsPath =
+      part === ''
+        ? '_rels/.rels'
+        : (() => {
+            const slash = part.lastIndexOf('/');
+            const dir = slash >= 0 ? part.slice(0, slash + 1) : '';
+            const file = slash >= 0 ? part.slice(slash + 1) : part;
+            return `${dir}_rels/${file}.rels`;
+          })();
     const root = this.readXml(relsPath);
     if (!root) return [];
     const rels: { id: string; type: string; target: string }[] = [];
@@ -377,28 +488,62 @@ class BoundedZip {
   }
 }
 
-function decodeXmlEntities(input: string): string {
-  if (!input.includes('&')) return input;
-  return input.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);/g, (match, ent: string) => {
-    switch (ent) {
-      case 'amp': return '&';
-      case 'lt': return '<';
-      case 'gt': return '>';
-      case 'quot': return '"';
-      case 'apos': return "'";
-      default: {
-        if (ent.startsWith('#x')) {
-          const code = Number.parseInt(ent.slice(2), 16);
-          return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
-        }
-        if (ent.startsWith('#')) {
-          const code = Number.parseInt(ent.slice(1), 10);
-          return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
-        }
-        return match;
+function isLegalXmlCodePoint(code: number): boolean {
+  if (!Number.isInteger(code)) return false;
+  if (code === 0x09 || code === 0x0a || code === 0x0d) return true;
+  if (code >= 0x20 && code <= 0xd7ff) return true;
+  if (code >= 0xe000 && code <= 0xfffd) return true;
+  if (code >= 0x10000 && code <= 0x10ffff) return true;
+  return false;
+}
+
+function stripIllegalXmlChars(input: string): string {
+  // Strip C0 control chars except TAB/LF/CR and strip lone surrogates / non-characters.
+  let out = '';
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < input.length ? input.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += input[i] + input[i + 1];
+        i++;
       }
+      continue;
     }
-  });
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    if (isLegalXmlCodePoint(code)) {
+      out += input[i];
+    }
+  }
+  return out;
+}
+
+function decodeXmlEntities(input: string): string {
+  const decoded = !input.includes('&')
+    ? input
+    : input.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);/g, (_match, ent: string) => {
+        switch (ent) {
+          case 'amp':
+            return '&';
+          case 'lt':
+            return '<';
+          case 'gt':
+            return '>';
+          case 'quot':
+            return '"';
+          case 'apos':
+            return "'";
+          default: {
+            const code = ent.startsWith('#x')
+              ? Number.parseInt(ent.slice(2), 16)
+              : Number.parseInt(ent.slice(1), 10);
+            return isLegalXmlCodePoint(code) ? String.fromCodePoint(code) : '';
+          }
+        }
+      });
+  return stripIllegalXmlChars(decoded);
 }
 
 function localName(tag: string): string {
@@ -407,31 +552,66 @@ function localName(tag: string): string {
 }
 
 function parseAttributes(raw: string): Record<string, string> {
-  const attrs: Record<string, string> = {};
+  const attrs = emptyDict();
   const attrRe = /([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
   let match: RegExpExecArray | null;
   while ((match = attrRe.exec(raw)) !== null) {
-    attrs[localName(match[1])] = decodeXmlEntities(match[2] ?? match[3] ?? '');
+    const key = localName(match[1]);
+    if (FORBIDDEN_ATTR_KEYS.has(key)) continue;
+    attrs[key] = decodeXmlEntities(match[2] ?? match[3] ?? '');
   }
   return attrs;
 }
 
-function parseXml(xml: string, maxDepth = 128): XmlNode {
-  const root: XmlNode = { name: '#root', attrs: {}, children: [] };
+/**
+ * Quote-aware tag closing bracket scanner so '>' inside quoted attributes does not truncate tags.
+ */
+function findTagEnd(xml: string, start: number): number {
+  let quote: '"' | "'" | null = null;
+  for (let i = start; i < xml.length; i++) {
+    const ch = xml[i];
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '>') {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function parseXml(xml: string, maxDepth = 128, maxElements = DEFAULT_VSDX_LIMITS.maxXmlElements): XmlNode {
+  const root: XmlNode = { name: '#root', attrs: emptyDict(), children: [] };
   const stack: XmlNode[] = [root];
   let pos = 0;
+  let elementCount = 0;
 
   while (pos < xml.length) {
     const lt = xml.indexOf('<', pos);
     if (lt < 0) {
       const tail = xml.slice(pos);
-      if (tail) stack[stack.length - 1].children.push({ name: TEXT_NODE, attrs: {}, children: [], text: decodeXmlEntities(tail) });
+      if (tail) {
+        stack[stack.length - 1].children.push({
+          name: TEXT_NODE,
+          attrs: emptyDict(),
+          children: [],
+          text: decodeXmlEntities(tail),
+        });
+      }
       break;
     }
     if (lt > pos) {
       const text = xml.slice(pos, lt);
       if (text) {
-        stack[stack.length - 1].children.push({ name: TEXT_NODE, attrs: {}, children: [], text: decodeXmlEntities(text) });
+        stack[stack.length - 1].children.push({
+          name: TEXT_NODE,
+          attrs: emptyDict(),
+          children: [],
+          text: decodeXmlEntities(text),
+        });
       }
     }
     if (xml.startsWith('<!--', lt)) {
@@ -443,7 +623,12 @@ function parseXml(xml: string, maxDepth = 128): XmlNode {
     if (xml.startsWith('<![CDATA[', lt)) {
       const end = xml.indexOf(']]>', lt + 9);
       if (end < 0) throw new VsdxError('invalid-xml', 'Unterminated CDATA section');
-      stack[stack.length - 1].children.push({ name: TEXT_NODE, attrs: {}, children: [], text: xml.slice(lt + 9, end) });
+      stack[stack.length - 1].children.push({
+        name: TEXT_NODE,
+        attrs: emptyDict(),
+        children: [],
+        text: stripIllegalXmlChars(xml.slice(lt + 9, end)),
+      });
       pos = end + 3;
       continue;
     }
@@ -454,11 +639,10 @@ function parseXml(xml: string, maxDepth = 128): XmlNode {
       continue;
     }
     if (xml.startsWith('<!', lt)) {
-      // Reject DTD / ENTITY declarations safely (no XXE expansion).
       throw new VsdxError('invalid-xml', 'DTD and entity declarations are not permitted');
     }
 
-    const gt = xml.indexOf('>', lt + 1);
+    const gt = findTagEnd(xml, lt + 1);
     if (gt < 0) throw new VsdxError('invalid-xml', 'Unterminated XML tag');
 
     const inner = xml.slice(lt + 1, gt).trim();
@@ -472,6 +656,11 @@ function parseXml(xml: string, maxDepth = 128): XmlNode {
       continue;
     }
 
+    elementCount++;
+    if (elementCount > maxElements) {
+      throw new VsdxError('zip-limit', `XML element count exceeds limit ${maxElements}`);
+    }
+
     const selfClosing = inner.endsWith('/');
     const content = selfClosing ? inner.slice(0, -1).trim() : inner;
     const spaceIdx = content.search(/\s/);
@@ -479,7 +668,7 @@ function parseXml(xml: string, maxDepth = 128): XmlNode {
     const attrStr = spaceIdx >= 0 ? content.slice(spaceIdx + 1) : '';
     const node: XmlNode = {
       name: localName(rawTag),
-      attrs: attrStr ? parseAttributes(attrStr) : {},
+      attrs: attrStr ? parseAttributes(attrStr) : emptyDict(),
       children: [],
     };
     stack[stack.length - 1].children.push(node);
@@ -541,7 +730,10 @@ function textOfNode(node: XmlNode | undefined): string {
 
 const NAME_KINDS: readonly [RegExp, BoardNodeKind][] = [
   [/swimlane|functional band/, 'swimlane'],
+  [/frame/, 'frame'],
   [/container/, 'container'],
+  [/sticky|note/, 'note'],
+  [/comment|callout/, 'comment'],
   [/decision|diamond/, 'diamond'],
   [/terminator|start\/end|start-end/, 'terminator'],
   [/database|data ?store|cylinder|direct data/, 'cylinder'],
@@ -591,9 +783,11 @@ function resolveLimits(overrides?: Partial<VsdxLimits>): VsdxLimits {
   return {
     maxPages: overrides.maxPages ?? out.maxPages,
     maxShapesPerPage: overrides.maxShapesPerPage ?? out.maxShapesPerPage,
+    maxTotalShapes: overrides.maxTotalShapes ?? out.maxTotalShapes,
     maxDepth: overrides.maxDepth ?? out.maxDepth,
     maxTextLength: overrides.maxTextLength ?? out.maxTextLength,
     maxXmlBytes: overrides.maxXmlBytes ?? out.maxXmlBytes,
+    maxXmlElements: overrides.maxXmlElements ?? out.maxXmlElements,
     maxZipParts: overrides.maxZipParts ?? out.maxZipParts,
     maxZipPartBytes: overrides.maxZipPartBytes ?? out.maxZipPartBytes,
     maxZipTotalBytes: overrides.maxZipTotalBytes ?? out.maxZipTotalBytes,
@@ -621,10 +815,7 @@ export function readVsdx(
   options: ReadVsdxOptions = {},
 ): VisioDocument {
   const limits = resolveLimits(options.limits);
-  const inflate =
-    options.inflateRaw ??
-    ((compressed: Uint8Array, maxOutputLength: number) =>
-      inflateRawSync(compressed, { maxOutputLength }));
+  const inflate = options.inflateRaw ?? boundedInflateRaw;
 
   const zip = BoundedZip.open(bytes, limits, inflate);
   const rootRels = zip.readRels('');
@@ -680,6 +871,8 @@ export function readVsdx(
   }
 
   const pages: VisioPage[] = [];
+  let totalShapesAcrossPages = 0;
+
   for (const [pageIdx, pageEl] of listedPages.slice(0, limits.maxPages).entries()) {
     const pageId = pageEl.attrs.ID ?? String(pageIdx + 1);
     const pageName = pageEl.attrs.Name ?? pageEl.attrs.NameU ?? `Page-${pageIdx + 1}`;
@@ -688,7 +881,10 @@ export function readVsdx(
     let contents: XmlNode | null = null;
     try {
       contents = part ? zip.readXml(part) : null;
-    } catch {
+    } catch (err) {
+      if (err instanceof VsdxError && err.code === 'zip-limit') {
+        throw err;
+      }
       contents = null;
     }
     if (!part || !contents) {
@@ -716,6 +912,7 @@ export function readVsdx(
     const shapes: VisioShapeSummary[] = [];
     const connectors: VisioConnectorSummary[] = [];
     let count = 0;
+    let pageTruncated = false;
 
     const walkShapes = (
       parentEl: XmlNode | undefined,
@@ -726,16 +923,23 @@ export function readVsdx(
     ): void => {
       for (const shapeEl of childrenNamed(parentEl, 'Shape')) {
         if (shapeEl.attrs.Type === 'Guide') continue;
-        if (count >= limits.maxShapesPerPage) {
-          losses.push({
-            code: 'shapes-truncated',
-            page: pageName,
-            pageId,
-            message: `Only the first ${limits.maxShapesPerPage} shapes on page "${pageName}" were read`,
-          });
+        if (count >= limits.maxShapesPerPage || totalShapesAcrossPages >= limits.maxTotalShapes) {
+          if (!pageTruncated) {
+            pageTruncated = true;
+            losses.push({
+              code: 'shapes-truncated',
+              page: pageName,
+              pageId,
+              message:
+                totalShapesAcrossPages >= limits.maxTotalShapes
+                  ? `Total shape limit (${limits.maxTotalShapes}) reached while reading page "${pageName}"`
+                  : `Only the first ${limits.maxShapesPerPage} shapes on page "${pageName}" were read`,
+            });
+          }
           return;
         }
         count++;
+        totalShapesAcrossPages++;
 
         const rawId = shapeEl.attrs.ID ?? `shape-${count}`;
         let shapeId = rawId;
@@ -875,7 +1079,7 @@ export function importVsdxToBoard(
   bytes: Uint8Array,
   options: ImportVsdxOptions = {},
 ): ImportVsdxResult {
-  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const sha256 = sha256Hex(bytes);
   const document = readVsdx(bytes, options);
   const idFactory = options.idFactory ?? createOpaqueId;
 
@@ -883,14 +1087,56 @@ export function importVsdxToBoard(
   const sourceIdMap = new Map<string, BoardId>();
   const nodes: BoardNode[] = [];
   const edges: BoardEdge[] = [];
+  const groups: BoardGroup[] = [];
 
   let pageOffsetY = 0;
   for (const page of document.pages) {
     const pageKey = (shapeId: string): string => `${page.id}:${shapeId}`;
 
+    // Identify parent shapes that have nested children so we can preserve grouping hierarchy.
+    const childrenByParentShapeId = new Map<string, VisioShapeSummary[]>();
+    const shapeById = new Map<string, VisioShapeSummary>();
+    for (const shape of page.shapes) {
+      shapeById.set(shape.id, shape);
+      if (shape.parentId !== null) {
+        let list = childrenByParentShapeId.get(shape.parentId);
+        if (!list) {
+          list = [];
+          childrenByParentShapeId.set(shape.parentId, list);
+        }
+        list.push(shape);
+      }
+    }
+
+    // Create a BoardGroup for every parent shape that owns children on this page.
+    const groupIdByParentShapeId = new Map<string, BoardId>();
+    for (const parentShapeId of childrenByParentShapeId.keys()) {
+      groupIdByParentShapeId.set(parentShapeId, idFactory('vsdx_grp'));
+    }
+
+    // Track memberIds per group so bidirectional invariants hold identically.
+    const groupMembers = new Map<BoardId, BoardId[]>();
+    for (const gid of groupIdByParentShapeId.values()) {
+      groupMembers.set(gid, []);
+    }
+
     for (const shape of page.shapes) {
       const nodeId = idFactory('vsdx_node');
       sourceIdMap.set(pageKey(shape.id), nodeId);
+
+      // Assign groupId if this shape has a parent group, OR if it is the container of a group itself
+      // (a container shape with no parent becomes a member of its own group unless it has an enclosing parent).
+      let assignedGroupId: BoardId | null = null;
+      if (shape.parentId !== null && groupIdByParentShapeId.has(shape.parentId)) {
+        assignedGroupId = groupIdByParentShapeId.get(shape.parentId) ?? null;
+      } else if (groupIdByParentShapeId.has(shape.id)) {
+        assignedGroupId = groupIdByParentShapeId.get(shape.id) ?? null;
+      }
+
+      if (assignedGroupId !== null) {
+        groupMembers.get(assignedGroupId)?.push(nodeId);
+      }
+
       nodes.push({
         id: nodeId,
         kind: shape.kind,
@@ -904,7 +1150,7 @@ export function importVsdxToBoard(
         text: shape.text,
         locked: false,
         layerIndex: nodes.length,
-        groupId: null,
+        groupId: assignedGroupId,
         meta: {
           vsdxPageId: page.id,
           vsdxPageName: page.name,
@@ -913,6 +1159,31 @@ export function importVsdxToBoard(
           vsdxMasterName: shape.masterName,
           lossPlaceholder: shape.kind === 'unknown' || shape.kind === 'image',
         },
+      });
+    }
+
+    // Wire nested BoardGroup hierarchy when a parent shape itself has a parent shape with a group.
+    for (const [parentShapeId, gid] of groupIdByParentShapeId.entries()) {
+      const parentShape = shapeById.get(parentShapeId);
+      let enclosingGroupId: BoardId | null = null;
+      if (parentShape && parentShape.parentId !== null) {
+        enclosingGroupId = groupIdByParentShapeId.get(parentShape.parentId) ?? null;
+        if (enclosingGroupId === gid) {
+          enclosingGroupId = null;
+        }
+        if (enclosingGroupId !== null) {
+          groupMembers.get(enclosingGroupId)?.push(gid);
+        }
+      }
+      groups.push({
+        id: gid,
+        memberIds: groupMembers.get(gid) ?? [],
+        parentGroupId: enclosingGroupId,
+        locked: false,
+        layerIndex: groups.length,
+        ...(parentShape?.text || parentShape?.name
+          ? { name: parentShape.text || parentShape.name }
+          : {}),
       });
     }
 
@@ -957,7 +1228,7 @@ export function importVsdxToBoard(
     version: 0,
     nodes,
     edges,
-    groups: [],
+    groups,
     source: {
       kind: 'vsdx-import',
       originalByteLength: bytes.byteLength,
@@ -966,7 +1237,6 @@ export function importVsdxToBoard(
       readOnlyOriginal: true,
     },
   });
-  validateGraph(board);
 
   return {
     document,

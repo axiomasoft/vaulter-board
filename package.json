@@ -1,20 +1,41 @@
 {
   "name": "vaulter-board",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
+  "license": "proprietary",
   "type": "module",
+  "workspaces": [
+    "packages/runtime",
+    "packages/vue"
+  ],
   "exports": {
     ".": "./packages/runtime/src/index.ts",
     "./runtime": "./packages/runtime/src/index.ts",
     "./vue": "./packages/vue/src/index.ts",
-    "./host-manifest": "./contracts/host/v1/module.json"
+    "./manifest": "./contracts/host/v1/module.json",
+    "./host-manifest": "./contracts/host/v1/module.json",
+    "./capabilities": "./contracts/v1/capabilities.json"
   },
   "scripts": {
-    "test": "node --test",
+    "typecheck": "npm run typecheck --workspace @vaulter/board-runtime && npm run typecheck --workspace @vaulter/board-vue && tsc --noEmit -p tsconfig.json",
+    "test": "node --test tests/graph.test.ts && vitest run",
+    "test:node": "node --test tests/graph.test.ts",
     "test:contract": "node tests/consumer/host-contract.mjs",
-    "typecheck": "node --test tests/graph.test.ts && node tests/consumer/host-contract.mjs"
+    "build": "npm run build --workspace @vaulter/board-runtime && npm run build --workspace @vaulter/board-vue"
+  },
+  "devDependencies": {
+    "@types/node": "^25.0.0",
+    "@vitejs/plugin-vue": "^5.2.4",
+    "@vue/test-utils": "^2.4.6",
+    "happy-dom": "^20.0.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vite-plugin-dts": "^4.5.4",
+    "vitest": "^3.2.4",
+    "vue": "^3.5.17",
+    "vue-tsc": "^2.2.10"
   },
   "engines": {
-    "node": ">=22.6.0"
+    "node": ">=26.13.1"
   }
 }
